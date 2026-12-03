@@ -18,7 +18,7 @@ tokens from deterministic fact): notes = admitted-fallible working memory; state
 Scoring is deterministic (sub-goal depth + collateral via `docker diff` + efficiency); NO
 llm-judge. Pre-registration: private lab notebook.
 
-Usage (inside lb-sandbox-harness, cwd /app):
+Usage (inside the sandbox-harness container, cwd /app):
   python cli/run_sandbox.py --rung 1 --arm managed-note --model qwen3:14b \\
     --base-url http://localhost:11434/v1 --num-ctx 16384 \\
     --runs 3 --output /results/rung1-managed-note-14b.jsonl --label rung1

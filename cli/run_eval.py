@@ -1698,7 +1698,7 @@ def main():
                          "A0 control (write-only, never reads), A1 naive, A2 organism (route+dam+fork). "
                          "A2W = A2 + wide retrieval window (un-starve the dam); A2R = A2W + recency sort.")
     ap.add_argument("--mem-ingest-url", default=accum_mem.DEFAULT_INGEST_URL,
-                    help="ingestion-worker base URL for the memory faculty (read/write memory store).")
+                    help="retrieval-service base URL for the memory faculty (read/write memory store).")
     ap.add_argument("--deg-variant", default="v0", help="Variant tag stored in the run-record.")
     ap.add_argument("--macguffin-slot", default="",
                     help="fact-slot URI for the currency-dam stale-twin test (Gate 4), e.g. fact://lab/macguffin/k")

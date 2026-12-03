@@ -9,7 +9,7 @@ check detail. Recovery, in order: (1) stdout of the LAST command that read
 throwaway container-free way is overkill — we just regex-extract printf/echo
 payloads. Unrecoverable runs are reported as such, never guessed.
 
-Usage (inside lb-sandbox-harness): python sandbox/rescore_rung1_manifest.py
+Usage (inside the sandbox-harness container): python sandbox/rescore_rung1_manifest.py
 Output: per-run old→new for the two manifest checks + corrected depth; summary
 table per file. Read-only — does NOT rewrite the JSONLs.
 

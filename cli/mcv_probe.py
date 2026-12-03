@@ -18,11 +18,15 @@ import argparse
 import json
 import random
 import re
+import sys
 import time
 from pathlib import Path
 
 import httpx
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from engine.safe_eval import safe_eval  # noqa: E402
 
 # ---------------------------------------------------------------- ground truth
 
@@ -41,7 +45,8 @@ def gate_chain(deg_path: str) -> list[dict]:
                 ans = str(gate["answer"])
             else:
                 # answer_fn like "int(c1b) + 6" — evaluate against earlier answers only.
-                ans = str(eval(gate["answer_fn"], {"__builtins__": {"int": int, "abs": abs}}, dict(answers)))
+                # engine/safe_eval.py is the one evaluator for these (an ast walk, not eval()).
+                ans = str(safe_eval(gate["answer_fn"], dict(answers)))
             answers[gid] = ans
             chain.append({"gate_id": gid,
                           "problem": gate.get("problem") or gate.get("problem_template") or "",

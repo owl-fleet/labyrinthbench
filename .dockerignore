@@ -1,0 +1,60 @@
+# .dockerignore — what never reaches the published image.
+#
+# The root Dockerfile is `COPY . .` with the whole repo as its build context, and
+# .github/workflows/publish-image.yml builds that context on every `v*` tag and pushes it
+# to ghcr.io/owl-fleet/labyrinthbench. Until this file existed, every byte in a
+# contributor's (or CI's) working tree went into a public image: the full `.git` history,
+# the site's 26M of node_modules and its 12M build output, local __pycache__, and whatever
+# scratch files happened to be sitting in the tree at tag time.
+#
+# Two rules for editing this file:
+#   1. Exclude BUILD ARTEFACTS AND SCRATCH, never repo content. The image is also the way
+#      people run the CLI (`docker exec labyrinthbench python cli/run_eval.py ...` —
+#      QUICKSTART step 3), so degs/, entries/, the committed results/ subdirectories,
+#      docs/, scripts/, companion/, e2/ and the sandbox trees all have to stay.
+#   2. `results/` as a whole is NOT excluded. Only top-level `results/*.jsonl` is the
+#      gitignored local run ledger; `results/null-baseline/`, `results/e1a-table1/` and
+#      `results/renderer-cell/` are committed evidence that `cli/verify.py` replays, and
+#      the README points at them by path.
+
+# --- version control and CI definitions -------------------------------------
+.git
+.gitignore
+.github
+
+# --- the Eleventy site: 38M of build output and dependencies ----------------
+# site/src and the config stay (they are repo content); these two are generated.
+site/node_modules
+site/_site
+site/.wrangler
+
+# --- python build artefacts -------------------------------------------------
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.tox
+
+# --- local virtualenvs ------------------------------------------------------
+.venv
+venv
+env
+
+# --- local run state (all gitignored; see .gitignore) -----------------------
+# Top-level only — the committed results/ subdirectories are deliberately kept.
+results/*.jsonl
+results/*.log
+results/.session_history.json
+results/.eval_lock_*
+sealed
+
+# --- agent/editor scratch ---------------------------------------------------
+.claude
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store

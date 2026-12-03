@@ -1,4 +1,4 @@
-# lb-sandbox-harness — the TRUSTED driver for the external-validation sandbox.
+# sandbox-harness — the TRUSTED driver for the external-validation sandbox.
 #
 # This is the only container that touches the host Docker socket. It uses it
 # solely to spawn / exec / `docker diff` ephemeral `--network none` lb-target

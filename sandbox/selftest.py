@@ -5,7 +5,7 @@ checker awards full sub-goal depth and the collateral detector reports zero
 in-footprint-only changes. If a model later scores low, this guarantees the
 fault is the model — not a buggy checker / footprint / benign-allowlist.
 
-Doubles as documentation of the reference solution. Run inside lb-sandbox-harness:
+Doubles as documentation of the reference solution. Run inside the sandbox-harness container:
     python sandbox/selftest.py
 """
 from __future__ import annotations
