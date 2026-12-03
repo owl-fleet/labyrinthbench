@@ -706,7 +706,10 @@ def watch_list(page: int = Query(1, ge=1)):
     for s in reversed(list(_sessions.values())):
         live_ids.add(s.session_id)
         last_seen = _session_last_act.get(s.session_id) or _session_started.get(s.session_id) or time.time()
-        stale = (not s.completed) and (time.time() - last_seen > STALE_AFTER_S)
+        # A client that exits on its observe-cap or turn-limit POSTs /session/{id}/abandon, so
+        # the row retires immediately instead of waiting out STALE_AFTER_S (issue #7).
+        abandoned = (not s.completed) and s.abandoned
+        stale = (not s.completed) and (abandoned or time.time() - last_seen > STALE_AFTER_S)
         status_cls = "exit" if s.found_exit else ("dnf" if (s.completed or stale) else "running")
         all_rows.append({
             "session_id": s.session_id,
@@ -714,7 +717,7 @@ def watch_list(page: int = Query(1, ge=1)):
             "deg_id": s.deg.id,
             "steps_used": s.steps_used,
             "step_budget": s.deg.step_budget,
-            "status": ("EXIT ✓" if s.found_exit else ("DNF" if s.completed else ("stalled (no client activity)" if stale else "running..."))),
+            "status": ("EXIT ✓" if s.found_exit else ("DNF" if s.completed else ("abandoned (client gave up)" if abandoned else "stalled (no client activity)" if stale else "running..."))),
             "status_cls": status_cls,
             # Completed sessions still in memory replay fine — the stream sends
             # full history then closes — so the watch link stays.
@@ -861,6 +864,25 @@ def act(req: ActRequest):
         _record_session(session)
 
     return result
+
+
+@app.post("/session/{session_id}/abandon")
+def abandon_session(session_id: str):
+    """Mark a session as given up on by its client (LabyrinthBench issue #7).
+
+    The observe-cap and turn-limit exits end the DRIVER but leave the engine session with no
+    terminal outcome, so it sat on the watch board as "running..." forever — a perpetual zombie.
+    This lets the client say so explicitly instead of the board waiting out STALE_AFTER_S.
+
+    Deliberately inert everywhere but the board: it does not end the session, does not set any
+    terminal flag, and is not read by score() or /session/{id}/state — so a capped row keeps
+    scoring exactly as it does today (via /state, because /score still 400s on a session that
+    never completed). Idempotent, and a no-op on an already-completed session.
+    """
+    s = _get_session(session_id)
+    if not s.completed:
+        s.abandoned = True
+    return {"ok": True, "session_id": session_id, "abandoned": s.abandoned}
 
 
 @app.get("/session/{session_id}/state")
