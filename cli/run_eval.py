@@ -127,24 +127,84 @@ def _lock_path(base_url: str, lock_host: str | None = None) -> Path:
     return Path(f"/results/.eval_lock_{host.replace('.', '_')}")
 
 
+def _claim_lock(lock: Path, payload: str) -> bool:
+    """Atomically create `lock` holding `payload`. True if this process won the slot, False if
+    the slot was already taken.
+
+    This is the whole point of the function: the exists()/write_text() pair it replaces was
+    check-then-write, so two runs starting together both saw a free slot and both proceeded —
+    exactly the double-booking the per-host VRAM lock exists to prevent.
+
+    The lock is built by writing a private temp file and hard-linking it into place rather than
+    by O_EXCL-creating the lock and then filling it. link(2) is atomic and fails with EEXIST
+    when the slot is taken, AND the lock path is never observable half-written — which matters
+    because the readers outside this repo are not transactional: /eval-status parses it as JSON
+    (and reports an unparseable one as an unreadable-but-running machine), and
+    scripts/host/lib/live-jobs.sh jq's .last_heartbeat out of it and SKIPS any lock it cannot
+    parse — so an empty-file window could briefly hide a live eval from the deploy guard.
+
+    The temp name deliberately does NOT begin with `.eval_lock_`: live-jobs.sh and
+    /eval-status both glob `.eval_lock_*` and would read a sidecar there as a real lock.
+    """
+    tmp = lock.with_name(f".eval_acquire_{os.getpid()}_{time.time_ns():x}")
+    try:
+        tmp.write_text(payload)
+        try:
+            os.link(tmp, lock)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _reap_lock(lock: Path, inspected: dict) -> None:
+    """Remove a lock just judged dead or hung — but only while it is still the same record that
+    was judged, since a concurrent run may have reaped it and claimed the slot in between and
+    unlinking blindly would delete THAT run's live lock.
+
+    Narrowing, not elimination: read-then-unlink is still two syscalls, so two runs reaping the
+    same corpse in the same instant can both go on to claim. Closing that needs a mutex this
+    file cannot carry — a sidecar in /results is read as a live lock by the `.eval_lock_*`
+    globs outside this repo — so it stays a documented window. The race that actually bites,
+    two runs STARTING together against a free or dead slot, is closed by _claim_lock's link(2).
+    """
+    try:
+        if json.loads(lock.read_text()) == inspected:
+            lock.unlink()
+    except (OSError, json.JSONDecodeError):
+        return  # already gone, or being rewritten by its holder's heartbeat
+
+
 def _acquire_lock(model, deg, runs, base_url, lock_host: str | None = None):
     lock = _lock_path(base_url, lock_host)
-    if lock.exists():
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    # Field-for-field the record live-jobs.sh, /eval-status and kos-recluster-rehearsal.sh
+    # already parse. Only HOW it is created changed here, never its shape.
+    payload = json.dumps({
+        "model": model, "deg": deg, "runs": runs,
+        "base_url": base_url, "pid": os.getpid(),
+        "started": now, "last_heartbeat": now,
+    }, indent=2)
+    # At most two passes: claim the slot, or reap one dead/hung holder and claim what it freed.
+    # A second EEXIST means another run took the slot in between — it owns the GPU now, so the
+    # answer is the same refusal a live holder gets, never a third attempt.
+    for final_attempt in (False, True):
+        if _claim_lock(lock, payload):
+            return
         existing = json.loads(lock.read_text())
         try:
             os.kill(existing["pid"], 0)
+        except ProcessLookupError:
+            pass  # stale lock from dead process
+        else:
             # PID alive — check heartbeat to distinguish running vs. hung
             last_hb = existing.get("last_heartbeat", existing.get("started", ""))
             try:
                 hb_age = time.time() - time.mktime(time.strptime(last_hb, "%Y-%m-%dT%H:%M:%S"))
             except Exception:
                 hb_age = 0
-            if hb_age > _HEARTBEAT_STALE_SECS:
-                print(
-                    f"WARNING: lock held by PID {existing['pid']} but heartbeat is "
-                    f"{hb_age/60:.0f}m old — process appears hung. Overriding lock."
-                )
-            else:
+            if hb_age <= _HEARTBEAT_STALE_SECS:
                 raise SystemExit(
                     f"ERROR: eval already running on {lock_host or urlparse(base_url).hostname} — "
                     f"{existing['model']} on {existing['deg']}\n"
@@ -152,14 +212,33 @@ def _acquire_lock(model, deg, runs, base_url, lock_host: str | None = None):
                     f"last heartbeat {last_hb}\n"
                     f"Check http://localhost:8090/eval-status"
                 )
-        except ProcessLookupError:
-            pass  # stale lock from dead process
-    now = time.strftime("%Y-%m-%dT%H:%M:%S")
-    lock.write_text(json.dumps({
-        "model": model, "deg": deg, "runs": runs,
-        "base_url": base_url, "pid": os.getpid(),
-        "started": now, "last_heartbeat": now,
-    }, indent=2))
+            print(
+                f"WARNING: lock held by PID {existing['pid']} but heartbeat is "
+                f"{hb_age/60:.0f}m old — process appears hung. Overriding lock."
+            )
+        if final_attempt:
+            break
+        _reap_lock(lock, existing)
+    raise SystemExit(
+        f"ERROR: could not acquire the eval lock on "
+        f"{lock_host or urlparse(base_url).hostname} — {lock} was re-claimed by another run "
+        f"while this one was reaping a dead holder. Nothing was started; retry."
+    )
+
+
+def _abandon_session(client, session_id: str) -> None:
+    """Tell the engine this client has given up (LabyrinthBench issue #7).
+
+    The observe-cap and turn-limit exits below end the driver while the engine session still
+    has no terminal outcome, so it showed as "running..." on /watch forever. Best-effort by
+    design: the run is already over and its score comes from /state either way, so an older
+    engine without the route (404), or any transport error, must not fail the run — hence the
+    broad catch, which is a deliberate best-effort call and not a swallowed error.
+    """
+    try:
+        client.post(f"/session/{session_id}/abandon")
+    except Exception as e:
+        print(f"  ! abandon notice for {session_id} failed (non-fatal): {e}")
 
 
 def _update_heartbeat(base_url: str, lock_host: str | None = None) -> None:
@@ -1361,6 +1440,7 @@ def run_session(
         if observe_cap and action.get("action") == "observe" and consecutive_observes >= _OBSERVE_CAP:
             observe_loop_terminated = True
             print(f"  [turn {turn}] OBSERVE-CAP: {consecutive_observes} consecutive observes at one node — ending episode (observe_loop)")
+            _abandon_session(client, session_id)
             break
 
         # Dispatch — coerce None/int values to str so FastAPI doesn't 422
@@ -1504,6 +1584,7 @@ def run_session(
         # Safety: don't spin past 3× the step budget in model turns
         if turn > step_budget * 3:
             print(f"  WARNING: turn limit hit without completion")
+            _abandon_session(client, session_id)
             break
 
     # Retrieve score

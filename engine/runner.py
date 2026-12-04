@@ -80,6 +80,12 @@ class Session:
     gate_attempts: list[GateAttempt] = field(default_factory=list)
     gate_results: dict[str, str] = field(default_factory=dict)  # gate_id → answer (correct commits only)
     events: list[SessionEvent] = field(default_factory=list)
+    # The CLIENT gave up on this session (driver hit its observe-cap or turn-limit and exited)
+    # — see POST /session/{id}/abandon and issue #7. Deliberately NOT part of `completed`: the
+    # run has no engine outcome, and /score must keep 400'ing so the driver still scores it
+    # deterministically from /state. Nothing in score() or /session/{id}/state reads this; it
+    # exists so the watch board can retire a row the client will never act on again.
+    abandoned: bool = False
 
     @property
     def completed(self) -> bool:

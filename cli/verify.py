@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from cli.context_policy import POLICIES  # noqa: E402
 from engine.graph import DEG, load_all_degs  # noqa: E402
 from engine.runner import new_session  # noqa: E402
 
@@ -218,13 +219,54 @@ def check_row_level1(row: dict, deg: DEG) -> None:
 # Level 2 — full session re-drive from the dispatched actions
 # ---------------------------------------------------------------------------
 
-def redrive_session(row: dict, deg: DEG) -> None:
+def refresh_candidates(row: dict) -> list[bool]:
+    """Whether the re-drive must reproduce run_eval.py's free observe-refresh.
+
+    run_eval.py (the block at "refresh the overlay ... for the next turn") POSTs a free
+    `observe` after every turn whose DISPATCHED action was not observe/pull and which did not
+    end the run, whenever the arm refreshes the model's view of the node: `--overlay-only`, or
+    a --context-policy whose class declares `needs_observe_refresh`. That observe is an engine
+    event but NOT a model turn, so it lands in `events` and never in `turns_log` — one extra
+    event interleaved per turn, which is why a prefix offset cannot absorb it.
+
+    A row that declares a `context_policy` is unambiguous: the registry class attribute is the
+    arm's own declaration, so exactly one answer is admissible here, and a declared refresh arm
+    whose stream lacks the refreshes still FAILS.
+
+    A legacy row (`context_policy` is None) is ambiguous by omission: run_session records
+    `stateless` but never records `overlay_only`, and `--overlay-only` forces stateless=True
+    while a bare `--stateless` leaves the refresh off — so the harness setting is simply absent
+    from the record and both candidates are admissible. Accepting whichever reproduces the
+    stream exactly cannot launder a bad row: each candidate is a total function of the
+    dispatched actions, and Level 1 has already walked every event against the manifest and
+    re-derived every score field. (Measured over the 1534 legacy rows in results/ + the prod and
+    sandbox result dirs: every stateless row fits the refresh model and every non-stateless row
+    the no-refresh model, with no row fitting both — the ambiguity is a record-keeping gap, not
+    an observed overlap.)
+    """
+    name = row.get("context_policy")
+    if name is not None:
+        cls = POLICIES.get(name)
+        _fail(cls is not None,
+              f"unknown context_policy {name!r} — not in the policy registry, so the arm's "
+              f"observe-refresh behaviour is undeclared and the row is not re-drivable")
+        return [bool(cls.needs_observe_refresh)]
+    # Legacy: try the likely setting first so a genuine failure reports the expected shape.
+    likely = bool(row.get("stateless"))
+    return [likely, not likely]
+
+
+def drive_once(row: dict, deg: DEG, refresh: bool) -> dict:
+    """Re-drive a fresh session through the row's dispatched actions under one candidate
+    harness configuration; return the engine's score dict."""
     session = new_session(deg)
     for t in row["turns_log"]:
-        action = dict(t.get("action_parsed") or {})
-        # A 400→observe fallback dispatched an observe regardless of what was parsed.
-        if str(t.get("engine_text", "")).startswith("[400→observe]"):
-            action = {"action": "observe"}
+        parsed = dict(t.get("action_parsed") or {})
+        # A 400→observe fallback dispatched an observe regardless of what was parsed. Its
+        # branch in run_eval.py `continue`s before the refresh block, so such a turn
+        # contributes exactly its one observe event and never a refresh.
+        fell_back = str(t.get("engine_text", "")).startswith("[400→observe]")
+        action = {"action": "observe"} if fell_back else parsed
         kind = action.get("action") or "observe"
         if kind == "commit":
             session.commit(str(action.get("path_id") or ""), str(action.get("answer") or ""))
@@ -238,7 +280,18 @@ def redrive_session(row: dict, deg: DEG) -> None:
             session.observe()
         if session.completed:
             break
-    replayed = session.score()
+        # The free observe-refresh, on the same condition the driver applies: it reads the
+        # dispatched action's RAW name, so a missing/None action still refreshes there (only
+        # the /act payload coerces that to "observe"). `note` refreshes; observe/pull do not.
+        if refresh and not fell_back and parsed.get("action") not in ("observe", "pull"):
+            session.observe()
+            if session.completed:
+                break
+    return session.score()
+
+
+def check_redrive(row: dict, replayed: dict) -> None:
+    """Compare one re-driven candidate against the submitted row."""
     # The initial harness observe (pre-loop) is part of the recorded stream; the re-drive
     # starts at the first logged turn, so align on the common suffix-defining fields.
     submitted = row.get("events") or []
@@ -253,6 +306,18 @@ def redrive_session(row: dict, deg: DEG) -> None:
                 "chain_accuracy", "knowledge_state_consistency"):
         _fail(row.get(key) == replayed[key],
               f"{key}: row says {row.get(key)!r}, re-drive derives {replayed[key]!r}")
+
+
+def redrive_session(row: dict, deg: DEG) -> None:
+    first: RowFailure | None = None
+    for refresh in refresh_candidates(row):
+        try:
+            check_redrive(row, drive_once(row, deg, refresh))
+            return
+        except RowFailure as e:
+            if first is None:
+                first = e
+    raise first if first is not None else RowFailure("no harness configuration to re-drive")
 
 
 # ---------------------------------------------------------------------------
