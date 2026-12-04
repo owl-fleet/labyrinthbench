@@ -8,6 +8,8 @@ from typing import Optional
 
 import yaml
 
+from engine.safe_eval import safe_eval
+
 
 @dataclass
 class Gate:
@@ -30,8 +32,6 @@ class Gate:
     # reference variable names directly (resolved from the ledger's CURRENT value). The ledger is the
     # curated "current state" the HUD shows (render_state) — distinct from the raw gate-answer recall.
     sets_var: Optional[str] = None
-
-    _SAFE = {"__builtins__": {}, "int": int, "float": float, "abs": abs, "round": round, "min": min, "max": max}
 
     @property
     def dep_ids(self) -> list:
@@ -73,7 +73,7 @@ class Gate:
         values = {**(var_ledger or {}), **gate_results}
         if any(values.get(d) is None for d in self.dep_ids):
             return "__UNRESOLVABLE__"
-        return str(eval(self.answer_fn, self._SAFE, self._ctx(values)))
+        return str(safe_eval(self.answer_fn, self._ctx(values)))
 
     def answer_given_prev(self, prev) -> Optional[str]:
         """Expected answer derivable from the model's OWN prior submission(s) — not ground truth —
@@ -87,7 +87,7 @@ class Gate:
         if any(values.get(d) is None for d in deps):
             return None
         try:
-            return str(eval(self.answer_fn, self._SAFE, self._ctx(values)))
+            return str(safe_eval(self.answer_fn, self._ctx(values)))
         except Exception:
             return None
 

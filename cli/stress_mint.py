@@ -34,6 +34,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from engine import mint  # noqa: E402
+from engine.safe_eval import safe_eval  # noqa: E402
 
 DEFAULT_BASE = Path(__file__).resolve().parent.parent / "degs" / "rev-2.yaml"
 
@@ -48,7 +49,8 @@ _MAXSUM_GATES = {
     "rsn_2": ("int(C) + int(G)", "int(D) + int(H)"),
     "rsn_3": ("int(E) + int(G)", "int(D) + int(F)"),
 }
-_SAFE = {"__builtins__": {}, "int": int}
+# The census expressions above go through engine/safe_eval.py — the same ast-walk evaluator
+# the engine uses for answer_fn, instead of this file's own eval() namespace.
 
 
 def _corridor(template: dict) -> list[dict]:
@@ -138,11 +140,11 @@ def main() -> int:
             gid = g["gate_id"]
             if gid in _BRANCH_GATES:
                 cond, tval, fval = _BRANCH_GATES[gid]
-                taken = tval if eval(cond, _SAFE, dict(ledger)) else fval
+                taken = tval if safe_eval(cond, dict(ledger)) else fval
                 branch_counts[gid][taken] += 1
             elif gid in _MAXSUM_GATES:
                 lexpr, rexpr = _MAXSUM_GATES[gid]
-                lv, rv = eval(lexpr, _SAFE, dict(ledger)), eval(rexpr, _SAFE, dict(ledger))
+                lv, rv = safe_eval(lexpr, dict(ledger)), safe_eval(rexpr, dict(ledger))
                 branch_counts[gid]["left" if lv > rv else "right" if rv > lv else "tie"] += 1
             if gid in sets_var_by_gid:
                 ledger[sets_var_by_gid[gid]] = resolved[gid]

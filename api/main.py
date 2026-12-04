@@ -5,6 +5,7 @@ import asyncio
 import html as html_lib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -17,6 +18,9 @@ from engine.graph import load_all_degs, load_deg, bfs_verify
 from engine.runner import Session, new_session
 
 DEGS_DIR = Path(os.getenv("DEGS_DIR", Path(__file__).parent.parent / "degs"))
+# A DEG id is a bare filename token: it is interpolated into DEGS_DIR/{deg_id}.yaml, so
+# anything with a path separator in it is a traversal attempt, not a typo. See _resolve_deg.
+_DEG_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 HISTORY_FILE = Path("/results/.session_history.json")
 EVAL_LOCK_DIR = Path("/results")
 _EVAL_HEARTBEAT_STALE_SECS = 600  # mirrors cli/run_eval.py's _HEARTBEAT_STALE_SECS
@@ -221,11 +225,26 @@ def _resolve_deg(deg_id: str):
     DEGS_DIR after the API started would 404 forever without a restart. On a miss, try
     DEGS_DIR/{deg_id}.yaml directly — the same load + BFS-parity check run at startup — and
     cache the result so later lookups (and /degs listings) are free.
+
+    THE ID IS UNTRUSTED. It arrives from POST /session's JSON body (CreateSessionRequest,
+    a bare str) and from GET /deg/{deg_id}/graph's path segment, and it used to be
+    interpolated straight into a filesystem path — so ``deg_id`` of ``../../etc/something``
+    read any DEG-shaped yaml the container could see. Both routes come through here, so the
+    two checks below are the whole gate and no caller can skip them:
+      1. the id must be a plain filename token (no separators, no absolute paths, no NUL);
+      2. the resolved path must still sit DIRECTLY in DEGS_DIR — which also refuses a
+         symlink planted inside DEGS_DIR that points out of it.
+    Checked before the cache lookup too: a malformed id is a client error either way, and
+    checking first means the answer cannot depend on what happens to be cached.
     """
+    if not _DEG_ID_RE.fullmatch(deg_id or ""):
+        raise HTTPException(status_code=400, detail="Invalid DEG id (expected [A-Za-z0-9._-]+).")
     deg = _degs.get(deg_id)
     if deg is not None:
         return deg
     path = DEGS_DIR / f"{deg_id}.yaml"
+    if path.resolve().parent != DEGS_DIR.resolve():
+        raise HTTPException(status_code=400, detail="Invalid DEG id (resolves outside the DEG directory).")
     if not path.exists():
         return None
     deg = load_deg(path)
@@ -990,8 +1009,8 @@ async def stream_events(session_id: str):
 # External-validation shell-sandbox: live event relay
 # ---------------------------------------------------------------------------
 # The sandbox harness (cli/run_sandbox.py) is self-contained — it drives a docker
-# target + the LLM directly. These endpoints let it RELAY per-turn events so the
-# wali-ui LB tab can stream a run live: the model's CONTEXT next to its thinking,
+# target + the LLM directly. These endpoints let it RELAY per-turn events so an
+# external dashboard's LB tab can stream a run live: the model's CONTEXT next to its thinking,
 # chosen action, and the command result. The maze path above is untouched.
 
 def _sandbox_row(sb: dict) -> dict:

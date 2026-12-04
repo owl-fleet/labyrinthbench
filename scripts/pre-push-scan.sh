@@ -52,12 +52,19 @@
 #   - The literal trigger strings this script hunts for (operator username,
 #     internal service names, host mount paths, etc.) are written with a
 #     harmless single-char bracket around one character each — e.g. the
-#     operator-identity pattern brackets its middle vowel, the internal
-#     service names bracket their hyphen/underscore separators — so the
-#     regex still matches the real string in target files, but the
-#     PATTERN DEFINITION text sitting here in this script does not
-#     literal-match its own regex. That means this script is swept like
-#     any other tracked file instead of being carved out as an exception.
+#     internal service names bracket their hyphen/underscore separators, and
+#     the operator-identity pattern spells every letter as a one-character
+#     class (which also makes it case-insensitive) — so the regex still
+#     matches the real string in target files, but the PATTERN DEFINITION
+#     text sitting here in this script does not literal-match its own regex.
+#     That means this script is swept like any other tracked file instead of
+#     being carved out as an exception.
+#     Adding an alternative therefore means checking it against the WHOLE
+#     definition line, not just its own text: a broad alternative can match a
+#     narrower sibling's UN-tricked literal. (A bare-name alternative plus a
+#     `mirror[-]`-prefixed one spelling the same name out is exactly that
+#     collision — keep the broad one and drop the prefixed sibling, which the
+#     broad one subsumes anyway.)
 
 set -uo pipefail
 
@@ -142,15 +149,38 @@ CATEGORY_ORDER=(
 )
 
 declare -A CATEGORY_PATTERN=(
-    [operator-identity]='jwdeav[e]r'
+    # Operator identity. Written as one character class per letter rather than the old
+    # single-case literal, which matched the lowercase account token and no other casing
+    # (an all-caps or camel-case spelling walked straight through). The per-letter form is
+    # case-insensitive AND needs no bracket trick to stop matching its own definition — and
+    # unlike a prose example, it cannot accidentally spell the token out in this comment.
+    # The author's REAL NAME is deliberately not a trigger: LICENSE and CITATION.cff carry
+    # his public byline on purpose. The leak shape is the homelab ACCOUNT token.
+    [operator-identity]='[jJ][wW][dD][eE][aA][vV][eE][rR]'
     [email-addresses]='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
-    [lan-ips]='192\.168\.[0-9]+\.[0-9]+|10\.[0-9]+\.[0-9]+\.[0-9]+'
-    [host-paths]='[/]mnt[/]|[/]boot[/]config[/]'
-    [pem-blocks]='-----BEGIN[^-]*PRIVATE KEY-----'
-    [dsn-shapes]='postgresql://[^/[:space:]]+:[^/[:space:]]+@'
-    [api-key-shapes]='sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|xox[a-z]-[A-Za-z0-9-]+'
-    [internal-service-names]='oath[-]proxy|oath[d]|OATHD[_]|X[-]Oath[-]Token|wali[-]eval|dev[-]timescaledb|dev[-]ingestion[-]worker|labyrinth[-]bench[-]sandbox'
-    [private-notebook-paths]='knowledge[/]projects|lb[-]hud[-]orchestration|plans[/]lb[-]'
+    # Private-network addresses: all three RFC1918 blocks (172.16/12 was missing), the
+    # 100.64/10 CGNAT range Tailscale hands out, link-local v4, IPv6 ULA/link-local, and
+    # mDNS/LAN hostnames. The trailing class on the hostname form keeps `x.language` and
+    # `settings.local.json` from matching.
+    [lan-ips]='192\.168\.[0-9]+\.[0-9]+|10\.[0-9]+\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|169\.254\.[0-9]+\.[0-9]+|f[cd][0-9a-f]{2}:[0-9a-f:]+|fe80::[0-9a-f:]+|[A-Za-z0-9_-]+\.(local|lan)([^A-Za-z0-9._-]|$)'
+    [host-paths]='[/]mnt[/]|[/]boot[/]config[/]|~[/]projects[/]|[/]root[/]\.claude|[/]etc[/]sanoid|[/]var[/]lib[/]pve'
+    [pem-blocks]='-----BEGIN[^-]*PRIVATE KEY-----|PuTTY[-]User[-]Key[-]File|ssh[-](rsa|ed25519|dss) AAAA'
+    # Connection strings: any of the common DB/broker schemes, with or without embedded
+    # credentials (a creds-free DSN still names an internal host), plus the libpq password env.
+    [dsn-shapes]='(postgres(ql)?|mysql|mongodb(\+srv)?|redis|amqp|mssql|clickhouse):[/][/]|PGPASSWORD[=]'
+    [api-key-shapes]='sk-[A-Za-z0-9]{16,}|sk[-]ant[-][A-Za-z0-9_-]{16,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|xox[a-z]-[A-Za-z0-9-]+|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{30,}|dop_v1_[a-f0-9]{32,}|ya29\.[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}'
+    # Internal service names. The old list was eight literals, so the container names this
+    # repo's own docstrings actually use (wali[-]ui, the ingestion worker, the sandbox
+    # harness) sailed through. Now: the AI + infra stack's container names, the host name, and
+    # loopback on the internal service ports. `ingestion[-]worker` is the broad form and
+    # subsumes the dev-/lab-/mirror- prefixed ones. `mirror[-]` is NOT broad here — "mirror-
+    # image" is ordinary English. Deliberately absent, with reasons, because they are product
+    # or English words that occur innocently in this tree: timescaledb (named in two committed
+    # DEG manifests), prometheus (a pip dependency), grafana, toolbox.
+    [internal-service-names]='oath[-]proxy|oath[d]|OATHD[_]|X[-]Oath[-]Token|wali[-]eval|wali[-]ui|wali[-]mcp|walis[e]rv|ingestion[-]worker|(dev|mirror)[-]timescaledb|thunderdom[e]|lb[-]sandbox[-]harness|labyrinth[-]bench[-]sandbox|compendium[-]lab[-]db|gravity[-](db|lab)|llama[-](embed|rerank)|wyoming[-]openai|mcp[-]grafana|searxn[g]|dealhunt[e]r|cloudflare[d]|alertmanage[r]|chrono[s]|pihol[e]|traefi[k]|frigat[e]|(localhost|127\.0\.0\.1|0\.0\.0\.0):(11435|11438|11439|11440|8002|8003|8082|8091|9102|5434)'
+    # Private-notebook paths: the notebook's other top-level trees (_meta, system, user, hud)
+    # and the monorepo's own session furniture, not just the one projects subtree.
+    [private-notebook-paths]='knowledge[/](projects|_meta|system|user|hud)|lb[-]hud[-]orchestration|plans[/]lb[-]|todo[-](ai|infra|knowledge)\.md|\.pi[-]cell|appdata[/]compose|fronts[_-]tree|eval[_]a[_]rulings'
 )
 
 # ---------------------------------------------------------------------------

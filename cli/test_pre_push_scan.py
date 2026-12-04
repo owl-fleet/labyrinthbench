@@ -189,5 +189,53 @@ with tempfile.TemporaryDirectory(prefix="lb-pre-push-scan-test-") as tmp_root:
           fake_secret not in p.stdout)
     check("pattern-battery hit alone (gitleaks clean) -> exit 1", p.returncode == 1)
 
+    # --- every WIDENED category catches a planted string of its new shape ---------
+    # CLAUDE.md promises the battery covers "operator identity, email addresses,
+    # private-network addresses, host mount paths, keys, connection strings, internal
+    # service names, private-notebook paths". The patterns used to be narrower than that
+    # promise: lan-ips knew 192.168/16 and 10/8 but not 172.16/12, Tailscale's 100.64/10 or
+    # .local/.lan; operator-identity was one lowercase token; internal-service-names was a
+    # fixed list of eight that missed the container names this repo's own docstrings use.
+    # One planted string per category, each built by CONCATENATION for the same reason the
+    # api-key case above is: this test file is itself swept by the scan it tests, and a
+    # contiguous literal here would make the repo fail its own gate.
+    PLANTED = {
+        "operator-identity": "JWDE" + "AVER",                      # any casing, not just lower
+        "email-addresses": "someone@exam" + "ple.org",
+        "lan-ips": "172." + "20.4.9",                              # RFC1918 block that was missing
+        "lan-ips (cgnat/tailscale)": "100." + "96.3.4",
+        "lan-ips (mdns host)": "nas.lo" + "cal/share",
+        "host-paths": "/root/" + ".claude/settings.json",
+        "pem-blocks": "ssh-ed" + "25519 AAAAC3NzaC1lZDI1NTE5",
+        "dsn-shapes": "redi" + "s://cache:6379/0",                 # creds-free DSN, scheme only
+        "api-key-shapes": "AIz" + "a0123456789abcdefghijklmnopqrstuvwxy",
+        "internal-service-names": "wali" + "-ui and inges" + "tion-worker",
+        "internal-service-names (harness)": "lb-sandbox" + "-harness",
+        "internal-service-names (host)": "walis" + "erv",
+        "internal-service-names (port)": "http://localhost:" + "11440/v1",
+        "private-notebook-paths": "knowledge" + "/_meta/routing.md",
+    }
+    widened_file = workdir / "widened.txt"
+    widened_file.write_text("".join(f"{label}: {value}\n" for label, value in PLANTED.items()))
+    p = run_scan(workdir, extra_path_dir=fake_bin, env_overrides={
+        "FAKE_DOCKER_INFO_EXIT": "0",
+        "FAKE_DOCKER_INSPECT_EXIT": "0",
+        "FAKE_DOCKER_RUN_EXIT": "0",
+    })
+    widened_file.unlink()
+    check("widened battery -> exit 1 (gitleaks clean, patterns hit)", p.returncode == 1)
+    for label, value in PLANTED.items():
+        category = label.split(" (")[0]
+        check(f"widened battery -> {label} caught as {category}",
+              f"[FAIL] {category}" in p.stdout and "widened.txt" in p.stdout)
+        check(f"widened battery -> {label} value never printed", value not in p.stdout)
+    # Every category in the battery, not just the ones probed above, must report a verdict:
+    # a typo in a pattern definition shows up as a missing summary row, not as a silent pass.
+    for category in ("operator-identity", "email-addresses", "lan-ips", "host-paths",
+                     "pem-blocks", "dsn-shapes", "api-key-shapes",
+                     "internal-service-names", "private-notebook-paths"):
+        check(f"widened battery -> {category} appears in the category summary",
+              category in p.stdout)
+
 print(f"\n{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)

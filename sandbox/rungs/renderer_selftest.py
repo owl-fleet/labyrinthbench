@@ -12,8 +12,8 @@ Cells:
   3. STATE READER — the curated state block renders and contains the three
      sections (file listing, current source, live verdict).
 
-Run inside lb-sandbox-harness (docker socket + /app):
-  docker exec lb-sandbox-harness python cli/../sandbox/rungs/renderer_selftest.py
+Run inside the sandbox-harness container (docker socket + /app):
+  docker exec <harness-container> python cli/../sandbox/rungs/renderer_selftest.py
 Also extracts the reference render to sandbox/rungs/renderer_fixtures/expected.svg
 (the hand-eyeball golden / site preview artifact).
 """
